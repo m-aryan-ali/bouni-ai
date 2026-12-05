@@ -13,14 +13,21 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { BouniAvatar } from '../src/components/BouniAvatar';
 import { Chip, useFontScale } from '../src/components/ui';
-import { ChatMessage, detectConversationalLanguage, generateCompanionReply } from '../src/services/companionResponder';
+import {
+  ChatMessage,
+  buildRouteHandoffMessage,
+  detectConversationalLanguage,
+  generateCompanionReply,
+  resolveFollowUpRedirect,
+} from '../src/services/companionResponder';
+import { classifyIntent } from '../src/services/intentRouter';
 import { SpeechSession, speakOut, startSpeechCapture, stopSpeaking } from '../src/services/speech';
 import { useSettings } from '../src/store';
 import { colors, radius, spacing } from '../src/theme';
 
 const QUICK = [
   'Salam Bouni, kya haal hai?',
-  'Kiya samjhe ho, tum kya kar sakti ho?',
+  'Mujhe email likhna batao',
   'Mera bank OTP maanga ja raha hai',
   'Mujhe ek mazeedar joke sunao',
 ];
@@ -47,6 +54,7 @@ export default function CompanionScreen() {
   const msgsRef = useRef<ChatMessage[]>(msgs);
   const lastQueryRef = useRef<string | undefined>(undefined);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionRef = useRef<SpeechSession | null>(null);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const inputRef = useRef<TextInput | null>(null);
@@ -59,24 +67,64 @@ export default function CompanionScreen() {
   useEffect(() => {
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
+      if (navTimerRef.current) clearTimeout(navTimerRef.current);
       sessionRef.current?.abort();
       stopSpeaking();
     };
   }, []);
 
+  const navigateWithHandoff = useCallback(
+    (route: '/do' | '/guide' | '/protect', query: string, ackText: string, fromVoice: boolean) => {
+      const bouniMsg: ChatMessage = { id: nextId.current++, who: 'bouni', text: ackText };
+      setTyping(false);
+      setMsgs((prev) => [...prev, bouniMsg]);
+
+      if (ttsEnabled || fromVoice) {
+        const detected = detectConversationalLanguage(ackText);
+        speakOut(ackText, detected === 'english' ? 'english' : 'urdu');
+      }
+
+      if (navTimerRef.current) clearTimeout(navTimerRef.current);
+      navTimerRef.current = setTimeout(() => {
+        router.push({
+          pathname: route,
+          params: { q: query, voice: fromVoice ? '1' : undefined },
+        });
+      }, 650);
+    },
+    [router, ttsEnabled]
+  );
+
   const send = useCallback(
-    (text: string, fromVoice = false) => {
+    async (text: string, fromVoice = false) => {
       const clean = text.trim();
       if (!clean) return;
       setInput('');
       setMicHint(null);
 
+      const priorHistory = msgsRef.current;
       const userMsg: ChatMessage = { id: nextId.current++, who: 'user', text: clean };
-      const snapshot = [...msgsRef.current, userMsg];
+      const snapshot = [...priorHistory, userMsg];
       msgsRef.current = snapshot;
       setMsgs(snapshot);
       setTyping(true);
 
+      // 1. Check if this is a multi-turn confirmation ("yes", "teach me", "kar do") for a prior topic
+      const followUp = resolveFollowUpRedirect(clean, priorHistory);
+      if (followUp) {
+        navigateWithHandoff(followUp.route, followUp.query, followUp.ackText, fromVoice);
+        return;
+      }
+
+      // 2. Run live intent classification first so DO, GUIDE, and PROTECT auto-navigate
+      const routed = await classifyIntent(clean);
+      if (routed.route !== '/companion') {
+        const ackText = buildRouteHandoffMessage(routed.route, clean);
+        navigateWithHandoff(routed.route, clean, ackText, fromVoice);
+        return;
+      }
+
+      // 3. Otherwise handle as conversational chat inside Companion
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => {
         const replyText = generateCompanionReply(clean, snapshot);
@@ -88,15 +136,15 @@ export default function CompanionScreen() {
           const detected = detectConversationalLanguage(replyText);
           speakOut(replyText, detected === 'english' ? 'english' : 'urdu');
         }
-      }, 550);
+      }, 450);
     },
-    [ttsEnabled]
+    [navigateWithHandoff, ttsEnabled]
   );
 
   useEffect(() => {
     if (params.q && params.q !== lastQueryRef.current) {
       lastQueryRef.current = params.q;
-      send(params.q, params.voice === '1');
+      void send(params.q, params.voice === '1');
     }
   }, [params.q, params.voice, send]);
 
@@ -115,7 +163,7 @@ export default function CompanionScreen() {
       onFinal: (transcript) => {
         sessionRef.current = null;
         setListening(false);
-        send(transcript, true);
+        void send(transcript, true);
       },
       onUnavailable: (reason) => {
         sessionRef.current = null;
@@ -194,7 +242,7 @@ export default function CompanionScreen() {
           contentContainerStyle={{ gap: 8, paddingBottom: 8 }}
         >
           {QUICK.map((q) => (
-            <Chip key={q} label={q} onPress={() => send(q)} />
+            <Chip key={q} label={q} onPress={() => void send(q)} />
           ))}
         </ScrollView>
         <View style={styles.inputRow}>
@@ -215,9 +263,9 @@ export default function CompanionScreen() {
             placeholder={listening ? 'Listening...' : 'Likhein ya boliye…'}
             placeholderTextColor={colors.textFaint}
             style={[styles.input, { fontSize: f.md }]}
-            onSubmitEditing={() => send(input)}
+            onSubmitEditing={() => void send(input)}
           />
-          <TouchableOpacity onPress={() => send(input)} style={styles.sendBtn}>
+          <TouchableOpacity onPress={() => void send(input)} style={styles.sendBtn}>
             <Ionicons name="send" size={18} color="#1B0E08" />
           </TouchableOpacity>
         </View>

@@ -1,7 +1,15 @@
+import { BouniRoute } from './intentRouter';
+
 export interface ChatMessage {
   id: number;
   who: 'user' | 'bouni';
   text: string;
+}
+
+export interface FollowUpRedirect {
+  route: Exclude<BouniRoute, '/companion'>;
+  query: string;
+  ackText: string;
 }
 
 type DetectedLang = 'urdu' | 'pashto' | 'roman' | 'english';
@@ -9,7 +17,7 @@ type DetectedLang = 'urdu' | 'pashto' | 'roman' | 'english';
 const PASHTO_CHARS_RE = /[ټډړږښګڼځڅېۍ]/;
 const ARABIC_SCRIPT_RE = /[\u0600-\u06FF]/;
 const ROMAN_URDU_RE =
-  /\b(assalam|salam|kya|kiya|kaise|kese|haal|hoon|hai|hain|aap|tum|main|samjhe|samjhi|sikhao|seekh|kholo|shukriya|meherbani|acha|theek|karo|batao|aur|phir|latifa|kahani|thak|madad|bhai|behen|saheli|hanji|nahi)\b/;
+  /\b(assalam|salam|kya|kiya|kaise|kese|haal|hoon|hai|hain|aap|tum|main|samjhe|samjhi|sikhao|seekh|kholo|shukriya|meherbani|acha|theek|karo|batao|aur|phir|latifa|kahani|thak|madad|bhai|behen|saheli|hanji|nahi|apka|aapka)\b/;
 const PASHTO_ROMAN_RE = /\b(sanga|staso|manana|kha|kegi|okhra|de|rata|pukhto|pashto)\b/;
 
 export function detectConversationalLanguage(text: string): DetectedLang {
@@ -41,7 +49,104 @@ function pickVaried(pool: string[], history: ChatMessage[], seedText: string): s
 
 function findLastUserTopic(history: ChatMessage[]): string | null {
   const userMsgs = history.filter((m) => m.who === 'user');
+  for (let i = userMsgs.length - 1; i >= 0; i -= 1) {
+    const candidate = userMsgs[i].text.trim();
+    if (candidate.split(/\s+/).length >= 2) {
+      return candidate;
+    }
+  }
   return userMsgs.length > 0 ? userMsgs[userMsgs.length - 1].text : null;
+}
+
+/**
+ * Resolve short multi-turn confirmations (e.g. "yes", "teach me", "guide me", "kar do")
+ * against the user's previous topic so Companion can auto-navigate to /guide, /do, or /protect.
+ */
+export function resolveFollowUpRedirect(input: string, history: ChatMessage[]): FollowUpRedirect | null {
+  const clean = input.trim();
+  const lower = clean.toLowerCase();
+  const prevTopic = findLastUserTopic(history);
+  const lang = detectConversationalLanguage(clean);
+
+  const wantsGuide =
+    /\b(teach me|guide me|step by step|sikhao|sikha do|sikha dein|tareeqa batao|samjhao)\b/.test(lower) ||
+    clean.includes('سکھاؤ') ||
+    clean.includes('سمجھاؤ');
+
+  const wantsDo =
+    /\b(do it|run it|perform|kar do|kar dein|chala do|khol do)\b/.test(lower) ||
+    clean.includes('کر دو') ||
+    clean.includes('کھول دو');
+
+  const wantsProtect =
+    /\b(check safety|scan it|check link|check karo|check karein|safety check)\b/.test(lower) ||
+    clean.includes('چیک کریں');
+
+  const isGenericYes = /^(yes|yeah|yep|sure|ok|okay|hanji|han|ji|jee|bilkul|zaroor|theek hai|ہاں|جی)$/i.test(
+    lower
+  );
+
+  if (!prevTopic && !wantsGuide && !wantsDo && !wantsProtect) {
+    return null;
+  }
+
+  const query = prevTopic && prevTopic.toLowerCase() !== lower ? prevTopic : clean;
+
+  if (wantsGuide || (isGenericYes && prevTopic && /\b(email|whatsapp|easypaisa|jazzcash|wifi|setting|batao|likhna|banan|kaise|how|sikhao)\b/i.test(prevTopic))) {
+    const ackByLang: Record<DetectedLang, string> = {
+      urdu: `جی ضرور! میں آپ کو GUIDE پر لے جا رہی ہوں تاکہ "${query}" قدم بہ قدم سکھا سکوں۔`,
+      pashto: `هرومرو! زه تاسو GUIDE ته بیایم چې "${query}" ګام په ګام درته وښیم.`,
+      roman: `Bilkul! Main aapko GUIDE par le ja rahi hoon taake "${query}" step by step sikha sakoon.`,
+      english: `Opening Guide mode now to walk you through "${query}" step by step.`,
+    };
+    return { route: '/guide', query, ackText: ackByLang[lang] };
+  }
+
+  if (wantsDo || (isGenericYes && prevTopic && /\b(open|kholo|play|call|send|bhejo|alarm|search|youtube|gmail|maps)\b/i.test(prevTopic))) {
+    const ackByLang: Record<DetectedLang, string> = {
+      urdu: `ٹھیک ہے، میں یہ کام DO موڈ میں چلا رہی ہوں: "${query}"`,
+      pashto: `سمه ده، زه دا کار په DO برخه کې کوم: "${query}"`,
+      roman: `Theek hai, main yeh kaam DO mode mein chala rahi hoon: "${query}"`,
+      english: `Got it — running "${query}" in Do mode now.`,
+    };
+    return { route: '/do', query, ackText: ackByLang[lang] };
+  }
+
+  if (wantsProtect || (isGenericYes && prevTopic && /\b(link|otp|scam|fraud|message|pin|safe)\b/i.test(prevTopic))) {
+    const ackByLang: Record<DetectedLang, string> = {
+      urdu: `میں فوراً PROTECT اسکرین کھول کر "${query}" کی جانچ کرتی ہوں۔`,
+      pashto: `زه سمدلاسه PROTECT برخه خلاصوم چې "${query}" وګورم.`,
+      roman: `Main fauran PROTECT screen par "${query}" check karti hoon.`,
+      english: `Opening Protect mode to scan "${query}" for safety.`,
+    };
+    return { route: '/protect', query, ackText: ackByLang[lang] };
+  }
+
+  return null;
+}
+
+/**
+ * Format a short confirmation message when Companion automatically routes an intent
+ * to /do, /guide, or /protect.
+ */
+export function buildRouteHandoffMessage(route: Exclude<BouniRoute, '/companion'>, text: string): string {
+  const lang = detectConversationalLanguage(text);
+  if (route === '/guide') {
+    if (lang === 'urdu') return 'جی ضرور! میں آپ کو GUIDE پر لے جا رہی ہوں تاکہ قدم بہ قدم سکھا سکوں…';
+    if (lang === 'pashto') return 'هرومرو! زه تاسو GUIDE برخې ته بیایم چې ګام په ګام درته وښیم…';
+    if (lang === 'roman') return 'Bilkul! Main aapko GUIDE par le ja rahi hoon taake step-by-step sikha sakoon…';
+    return 'Opening Guide mode to walk you through this step by step…';
+  }
+  if (route === '/do') {
+    if (lang === 'urdu') return 'ٹھیک ہے، میں آپ کو DO موڈ میں لے جا کر یہ کام کرتی ہوں…';
+    if (lang === 'pashto') return 'سمه ده، زه تاسو DO برخې ته بیایم چې دا کار وکړم…';
+    if (lang === 'roman') return 'Theek hai, main aapko DO mode mein le ja kar yeh kaam karti hoon…';
+    return 'Switching to Do mode to run that action for you…';
+  }
+  if (lang === 'urdu') return 'خبردار! میں آپ کو PROTECT اسکرین پر لے جا کر اس کی جانچ کرتی ہوں…';
+  if (lang === 'pashto') return 'پام کوئ! زه تاسو PROTECT برخې ته بیایم چې دا وګورم…';
+  if (lang === 'roman') return 'Rukiye! Main aapko PROTECT screen par le ja kar iski safety check karti hoon…';
+  return 'Opening Protect mode to check this for scams and safety…';
 }
 
 /**
@@ -56,33 +161,35 @@ export function generateCompanionReply(input: string, history: ChatMessage[]): s
 
   // 1. Greetings & wellbeing
   if (
-    /\b(salam|assalam|hello|hi|hey|kese ho|kaise ho|kya haal|sab theek|how are you|sanga ye|kha ye)\b/.test(
+    /\b(salam|assalam|hello|hi|hey|kese ho|kaise ho|kya haal|kiya haal|haal hai|sab theek|how are you|sanga ye|kha ye)\b/.test(
       lower
     ) ||
     clean.includes('السلام') ||
     clean.includes('کیا حال') ||
+    clean.includes('کس طرح ہو') ||
+    clean.includes('ٹھیک ہو') ||
     clean.includes('څنګه')
   ) {
     const pools: Record<DetectedLang, string[]> = {
       urdu: [
-        'وعلیکم السلام! میں بالکل ٹھیک ہوں، شکریہ۔ بتائیے آج میں آپ کی کیا مدد کروں — کوئی کام، رہنمائی، یا تحفظ؟',
-        'السلام علیکم! اللہ کا شکر ہے، میں حاضر ہوں۔ آپ سنائیں کیسے مزاج ہیں اور آج فون پر کیا کرنا ہے؟',
-        'وعلیکم السلام! آپ سے بات کر کے اچھا لگا۔ آج کوئی نئی چیز سیکھنی ہے یا کوئی کام کروانا ہے؟',
+        'وعلیکم السلام! میں بالکل ٹھیک ہوں، شکریہ۔ آپ سنائیں کیسے مزاج ہیں اور آج میں آپ کی کیا مدد کروں؟',
+        'اللہ کا شکر ہے، میں بالکل ٹھیک اور حاضر ہوں! بتائیے آج کوئی کام کروانا ہے، کچھ سیکھنا ہے، یا صرف بات کرنی ہے؟',
+        'میں بالکل خیریت سے ہوں، پوچھنے کا شکریہ! آپ کیسے ہیں؟',
       ],
       pashto: [
-        'وعلیکم السلام! زه بالکل ښه یم، مننه. ووایاست نن ستاسو څه مرسته وکړم؟',
-        'سلامونه! زه ستاسو ملګرې بوني یم، هر څه په پښتو یا اردو کې ویلی شئ.',
+        'وعلیکم السلام! زه بالکل ښه یم، مننه. تاسو څنګه یاست او نن څه مرسته درسره وکړم؟',
+        'سلامونه! زه بالکل ښه یم، ستاسو ملګرې بوني حاضره ده — هر څه په پښتو یا اردو کې ویلی شئ.',
         'پخیر راغلئ! زه ښه یم، نن غواړئ کوم کار وکړو که کوم نوی شی زده کړو؟',
       ],
       roman: [
-        'Wa alaikum assalam! Main bilkul theek hoon, shukriya. Aap sunayein, aaj koi kaam karwana hai, kuch seekhna hai, ya koi message check karna hai?',
-        'Assalam-o-Alaikum! Alhamdulillah main theek hoon aur sunne ke liye tayyar hoon. Aaj kis cheez mein madad chahiye?',
-        'Salam! Bohat khushi hui aap se baat karke. Boliye, aaj DO, GUIDE, ya PROTECT mein se kya madad karoon?',
+        'Main bilkul theek hoon, shukriya! Aap sunayein, aap kaise hain aur aaj main aapki kya madad karoon?',
+        'Alhamdulillah main bilkul theek hoon aur sunne ke liye tayyar hoon! Boliye, aaj koi kaam karna hai ya kuch seekhna hai?',
+        'Main bohat achi hoon, poochne ka shukriya! Aap batayein aaj kis cheez mein madad chahiye?',
       ],
       english: [
-        'Wa alaikum assalam! I am doing great and ready to help. Would you like me to run a task, guide you step by step, or check something for safety?',
-        'Hello! I am doing well, thank you for asking. How is your day going, and what would you like to do together?',
-        'Hi there! Good to hear from you. Tell me what you need help with today.',
+        'I am doing great, thank you for asking! How are you doing today, and how can I help?',
+        'Doing well and ready to help! Would you like me to run a task, teach you something step by step, or just chat?',
+        'Hello! I am doing wonderful. Tell me what you have in mind today.',
       ],
     };
     return pickVaried(pools[lang], history, clean);
@@ -100,81 +207,27 @@ export function generateCompanionReply(input: string, history: ChatMessage[]): s
     const contextSnippet = prevUserTopic ? ` (Pichli baat: "${prevUserTopic.slice(0, 40)}")` : '';
     const pools: Record<DetectedLang, string[]> = {
       urdu: [
-        `میں بونی ہوں — آپ کی ڈیجیٹل سہیلی۔ میں تین کام کرتی ہوں: DO سے ایپس چلاتی ہوں، GUIDE سے قدم بہ قدم سکھاتی ہوں، اور PROTECT سے فراڈ سے بچاتی ہوں۔`,
-        `میں اردو، رومن اردو، پشتو، ہندکو اور انگریزی سمجھتی ہوں۔ آپ مجھے کوئی بھی کام بولیں یا سوال پوچھیں، میں فوراً مدد کروں گی۔`,
+        'میں بونی ہوں — آپ کی ڈیجیٹل سہیلی۔ آپ مجھے کوئی بھی کام بولیں، سوال پوچھیں، یا مشکوک لنک دکھائیں، میں فوراً متعلقہ اسکرین کھول کر مدد کروں گی۔',
+        'میں اردو، رومن اردو، پشتو، ہندکو اور انگریزی سمجھتی ہوں۔ بس اپنی ضرورت بولیں، میں خود صحیح موڈ چلا دوں گی۔',
       ],
       pashto: [
-        'زه بوني یم — ستاسو ډیجیټل ملګرې. زه ایپس خلاصولی شم، په اسانه طریقه درته ښوونه کوم، او د درغلۍ نه مو ساتم.',
-        'زه پښتو، اردو، هندکو او انګلیسي پوهیږم. هره پوښتنه یا کار چې لرئ، په بې فکرۍ راته ووایاست.',
+        'زه بوني یم — ستاسو ډیجیټل ملګرې. تاسو چې هر کار یا پوښتنه ووایئ، زه په خپله سمه برخه خلاصوم او مرسته درسره کوم.',
+        'زه پښتو، اردو، هندکو او انګلیسي پوهیږم. هره پوښتنه چې لرئ، په بې فکرۍ راته ووایاست.',
       ],
       roman: [
-        `Main ne samjha ke aap meri capabilities pooch rahe hain${contextSnippet}. Main Bouni hoon: DO mein kaam karti hoon, GUIDE mein step-by-step sikhati hoon, aur PROTECT mein scam se bachati hoon.`,
+        `Main ne samjha ke aap meri capabilities pooch rahe hain${contextSnippet}. Aap mujhe bas apna kaam ya sawal bolein — main khud DO, GUIDE ya PROTECT mode khol kar madad kar doongi.`,
         `Main aapki baat Urdu, Roman Urdu, Pashto, Hindko aur English mein samajh sakti hoon${contextSnippet}. Aap bas bol kar batayein ke phone par kya karna hai.`,
-        `Main aapki digital saheli hoon! Chahe WhatsApp chalana seekhna ho, koi link check karna ho, ya sirf gap-shap karni ho — main yahin hoon.`,
+        'Main aapki digital saheli hoon! Chahe WhatsApp ya email seekhna ho, koi link check karna ho, ya gap-shap karni ho — bas mujhe bolein.',
       ],
       english: [
-        `I am Bouni, your multilingual digital companion${contextSnippet}. I can perform tasks in DO mode, teach you step by step in GUIDE mode, and check suspicious links or OTP scams in PROTECT mode.`,
-        `I understand English, Urdu, Roman Urdu, Pashto, and Hindko. Tell me what you want to learn, check, or automate on your phone.`,
+        `I am Bouni, your multilingual digital companion${contextSnippet}. Just tell me what you want to do, learn, or check for safety, and I will jump straight into the right mode for you.`,
+        'I understand English, Urdu, Roman Urdu, Pashto, and Hindko. Tell me what you need help with and I will take care of it.',
       ],
     };
     return pickVaried(pools[lang], history, clean);
   }
 
-  // 3. Safety / scam queries mentioned inside chat
-  if (
-    /\b(otp|fraud|scam|phishing|pin|lottery|dhoka|link)\b/.test(lower) ||
-    clean.includes('فراڈ') ||
-    clean.includes('لنک')
-  ) {
-    const pools: Record<DetectedLang, string[]> = {
-      urdu: [
-        'خبردار! کوئی بھی بینک یا سرکاری ادارہ فون پر او ٹی پی یا پن کوڈ نہیں مانگتا۔ مشکوک لنک پر کلک نہ کریں اور PROTECT اسکرین میں اس کی جانچ کریں۔',
-        'یہ پیغام خطرناک ہو سکتا ہے۔ براہِ کرم اپنا شناختی کارڈ نمبر، بینک تفصیل یا کوڈ ہرگز شیئر نہ کریں۔',
-      ],
-      roman: [
-        'Rukiye! Bank, JazzCash ya EasyPaisa kabhi call ya WhatsApp par OTP nahi maangta. Kisi ko code na dein aur PROTECT mode mein scan check zaroor karein.',
-        'Yeh scam ya phishing ki nishani lagti hai. Anjaan link par tap na karein — agar ghalti se click ho gaya ho to bank helpline par fauran rabta karein.',
-      ],
-      pashto: [
-        'پام کوئ! هیڅ بانک په زنګ یا میسج کې ستاسو کوډ او پټه شمیره نه غواړي. چا ته خپل OTP مه ورکوئ.',
-        'دا لینک کیدای شي خطرناک وي. مهرباني وکړئ پرې کلیک مه کوئ او د PROTECT برخه وګورئ.',
-      ],
-      english: [
-        'Hold on! Legitimate banks and services never ask for your OTP or PIN over a call or message. Do not click suspicious links — check them in PROTECT mode.',
-        'That sounds like a phishing attempt. Never share card photos, CNIC details, or verification codes with unknown senders.',
-      ],
-    };
-    return pickVaried(pools[lang], history, clean);
-  }
-
-  // 4. How-to / teaching mentions inside chat
-  if (
-    /\b(sikhao|seekh|teach|kaise|tareeqa|kiven|how to)\b/.test(lower) ||
-    clean.includes('کیسے') ||
-    clean.includes('طریقہ')
-  ) {
-    const pools: Record<DetectedLang, string[]> = {
-      urdu: [
-        'بالکل! آپ GUIDE اسکرین کھول کر مجھ سے بول کر پوچھیں، میں ایک ایک قدم آسان الفاظ میں سمجھاؤں گی۔',
-        'فکر نہ کریں، میں ساتھ ہوں۔ آپ GUIDE موڈ میں جا کر "Talk to Guide" دبائیں تو میں قدم بہ قدم سکھا دوں گی۔',
-      ],
-      roman: [
-        'Bilkul! Aap GUIDE mode mein jayein ya yahin pooch lein — main bilkul aaram se, ek ek qadam karke sikhaungi.',
-        'Zaroor sikhaungi! Koi jaldi nahi hai. Aap GUIDE screen par voice se bhi pooch sakte hain ke kaunsa button dabana hai.',
-      ],
-      pashto: [
-        'هرومرو! تاسو GUIDE برخې ته لاړ شئ، زه به درته په اسانه پښتو کې ګام په ګام وښایم.',
-        'هیڅ فکر مه کوئ، زه درته هره طریقه په ارامه او روښانه ډول ښیم.',
-      ],
-      english: [
-        'I would love to teach you! Open the GUIDE tab and tap the mic to ask any task—I will walk you through each step one by one.',
-        'No rush at all. Head into GUIDE mode and ask your question by voice or text for numbered step-by-step help.',
-      ],
-    };
-    return pickVaried(pools[lang], history, clean);
-  }
-
-  // 5. Jokes, mood, tiredness, encouragement
+  // 3. Jokes, mood, tiredness, encouragement
   if (
     /\b(joke|latifa|funny|bore|tired|thak|sad|mood|kahani|story|motivate)\b/.test(lower) ||
     clean.includes('لطیفہ') ||
@@ -203,7 +256,7 @@ export function generateCompanionReply(input: string, history: ChatMessage[]): s
     return pickVaried(pools[lang], history, clean);
   }
 
-  // 6. Thanks / goodbye
+  // 4. Thanks / goodbye
   if (
     /\b(shukriya|thanks|thank you|meherbani|manana|bye|allah hafiz|khuda hafiz)\b/.test(lower) ||
     clean.includes('شکریہ') ||
@@ -230,39 +283,12 @@ export function generateCompanionReply(input: string, history: ChatMessage[]): s
     return pickVaried(pools[lang], history, clean);
   }
 
-  // 7. Follow-up / continuation cues
-  if (
-    /\b(aur batao|phir|aage|what else|tell me more|kya matlab|hanji|yes|ok|acha|ji)\b/.test(
-      lower
-    ) &&
-    prevUserTopic
-  ) {
-    const pools: Record<DetectedLang, string[]> = {
-      urdu: [
-        `جی بالکل، آپ کی پچھلی بات ("${prevUserTopic.slice(0, 35)}") کے حوالے سے بتاؤں تو آپ مزید تفصیل لکھیں یا مائیک پر بولیں تاکہ میں صحیح راستہ دکھا سکوں۔`,
-        'جی ہاں، میں سن رہی ہوں! آپ چاہیں تو اسے DO، GUIDE، یا PROTECT میں چلا کر دیکھ سکتے ہیں۔',
-      ],
-      roman: [
-        `Hanji! Aap ne jo abhi kaha ("${prevUserTopic.slice(0, 35)}"), us ke baare mein thora aur batayein — kya aap chahte hain ke main ise khud karke dikhaon ya step by step samjhaon?`,
-        'Bilkul, main aapki baat follow kar rahi hoon. Agla sawal poochiye ya batayein kis app mein madad chahiye?',
-      ],
-      pashto: [
-        'هو، زه ستاسو خبره تعقیبوم! مهرباني وکړئ لږ نور واضح ووایاست چې څه مرسته درسره وکړم.',
-      ],
-      english: [
-        `Got it — continuing from "${prevUserTopic.slice(0, 35)}": would you like me to run that action, walk through steps, or check if something is safe?`,
-        'Sure thing! Tell me a little more detail so I can give you the exact help you need.',
-      ],
-    };
-    return pickVaried(pools[lang], history, clean);
-  }
-
-  // 8. Varied contextual clarifying replies (never repeating the same one twice)
+  // 5. Varied contextual clarifying replies (never repeating the same one twice)
   const fallbackPools: Record<DetectedLang, string[]> = {
     urdu: [
-      `میں نے آپ کی بات سنی: "${clean.slice(0, 45)}". کیا آپ چاہتے ہیں کہ میں کوئی ایپ کھولوں، طریقہ سکھاؤں، یا پیغام کی حفاظت چیک کروں؟`,
+      `میں نے آپ کی بات سنی: "${clean.slice(0, 45)}"۔ بتائیے کیا میں یہ کام خود کروں، قدم بہ قدم سکھاؤں، یا حفاظت چیک کروں؟`,
       'بہت خوب! تھوڑا سا مزید بتائیں تاکہ میں بالکل درست مدد کر سکوں — اردو یا انگریزی کسی میں بھی بولیں۔',
-      'میں آپ کے ساتھ ہوں۔ آپ فون کے کسی فیچر، واٹس ایپ، یا حفاظتی سوال کے بارے میں پوچھ سکتے ہیں۔',
+      'میں سن رہی ہوں! آپ فون کے کسی فیچر، ای میل، واٹس ایپ، یا حفاظتی سوال کے بارے میں پوچھ سکتے ہیں۔',
     ],
     pashto: [
       `ما ستاسو خبره واوریده: "${clean.slice(0, 45)}". ایا تاسو غواړئ یو کار وکړم، طریقه درته وښیم، که کوم لینک وګورم؟`,
@@ -271,12 +297,12 @@ export function generateCompanionReply(input: string, history: ChatMessage[]): s
     ],
     roman: [
       `Main ne suna: "${clean.slice(0, 45)}". Kya aap chahte hain ke main yeh kaam khud kar doon, step-by-step sikhaon, ya safety check karoon?`,
-      'Samajh rahi hoon! Thora aur wazeh batayein — jaise WhatsApp, YouTube, EasyPaisa, ya kisi call/message ke baare mein?',
+      'Samajh rahi hoon! Thora aur wazeh batayein — jaise email likhna, WhatsApp, EasyPaisa, ya kisi message ke baare mein?',
       'Acha sawal hai! Aap mujh se Urdu, Pashto, Hindko ya English mein pooch sakte hain — agla qadam kya lena hai?',
     ],
     english: [
       `I heard "${clean.slice(0, 45)}". Would you like me to perform an action, teach you step by step, or check something for safety?`,
-      'Interesting! Tell me a bit more about what you have in mind so I can guide you or jump into the right mode.',
+      'Interesting! Tell me a bit more about what you have in mind so I can jump straight into helping you.',
       'I am listening—feel free to ask about a phone task, a tutorial, or just keep chatting with me.',
     ],
   };
