@@ -1,13 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Animated,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Animated, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { classifyIntent, IntentRouterResponse } from '../services/intentRouter';
 import { SpeechSession, startSpeechCapture } from '../services/speech';
@@ -48,10 +40,13 @@ export function VoiceBar({
   const [interim, setInterim] = useState('');
   const [statusHint, setStatusHint] = useState<string | null>(null);
   const [lastMatch, setLastMatch] = useState<IntentRouterResponse | null>(null);
-
   const wave = useRef(new Animated.Value(0)).current;
   const sessionRef = useRef<SpeechSession | null>(null);
   const inputRef = useRef<TextInput | null>(null);
+
+  useEffect(() => {
+    setSpeechLang(appLanguage === 'english' ? 'en-US' : 'ur-PK');
+  }, [appLanguage]);
 
   const handleSubmission = useCallback(
     async (rawText: string, fromVoice: boolean) => {
@@ -137,6 +132,8 @@ export function VoiceBar({
         setInterim('');
         if (reason === 'no-speech') {
           setStatusHint('No speech heard — try again or type below');
+        } else if (reason === 'unsupported' && Platform.OS !== 'web') {
+          setStatusHint('Expo Go mic unavailable — type command below (or use Web for browser mic)');
         } else {
           setStatusHint('Mic unavailable — type below');
         }
@@ -175,6 +172,7 @@ export function VoiceBar({
             <Ionicons name={listening ? 'pulse' : 'mic'} size={26} color={listening ? '#1B0E08' : '#fff'} />
           </Animated.View>
         </TouchableOpacity>
+
         <View style={{ flex: 1 }}>
           {listening ? (
             <Text style={[styles.hint, { fontSize: f.md, color: colors.amber }]} numberOfLines={2}>
@@ -197,6 +195,7 @@ export function VoiceBar({
             />
           )}
         </View>
+
         <TouchableOpacity
           onPress={() => setSpeechLang((prev) => (prev === 'en-US' ? 'ur-PK' : 'en-US'))}
           style={styles.langPill}
@@ -204,6 +203,7 @@ export function VoiceBar({
         >
           <Text style={styles.langPillText}>{speechLang === 'ur-PK' ? 'UR' : 'EN'}</Text>
         </TouchableOpacity>
+
         {routing ? (
           <ActivityIndicator size="small" color={colors.coral} />
         ) : draft.trim() && !listening ? (

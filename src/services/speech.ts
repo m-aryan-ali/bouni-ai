@@ -58,9 +58,13 @@ function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
   return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
+export function isSpeechRecognitionSupported(): boolean {
+  return getSpeechRecognitionCtor() !== null;
+}
+
 /**
- * Start a browser Web Speech API capture session.
- * Invokes onUnavailable cleanly when unsupported or microphone permission is denied.
+ * Start a single-utterance Web Speech API recognition session.
+ * Falls back cleanly via onUnavailable if unsupported or microphone permission is denied.
  */
 export function startSpeechCapture(callbacks: SpeechCallbacks): SpeechSession | null {
   const Ctor = getSpeechRecognitionCtor();
@@ -71,7 +75,6 @@ export function startSpeechCapture(callbacks: SpeechCallbacks): SpeechSession | 
 
   let settled = false;
   let latestTranscript = '';
-
   const recognition = new Ctor();
   recognition.lang = callbacks.lang ?? 'en-US';
   recognition.interimResults = true;
@@ -81,6 +84,7 @@ export function startSpeechCapture(callbacks: SpeechCallbacks): SpeechSession | 
   recognition.onresult = (event) => {
     let interim = '';
     let finalText = '';
+
     for (let i = event.resultIndex; i < event.results.length; i++) {
       const result = event.results[i];
       const text = result[0]?.transcript ?? '';
@@ -90,11 +94,13 @@ export function startSpeechCapture(callbacks: SpeechCallbacks): SpeechSession | 
         interim += text;
       }
     }
+
     const combined = (finalText || interim).trim();
     if (combined) {
       latestTranscript = combined;
       callbacks.onInterim?.(combined);
     }
+
     if (finalText.trim() && !settled) {
       settled = true;
       callbacks.onFinal(finalText.trim());
@@ -171,7 +177,7 @@ export function speakOut(text: string, lang: 'urdu' | 'english' = 'urdu'): void 
 
   try {
     Speech.stop();
-    Speech.speak(clean, { language: lang === 'english' ? 'en-US' : 'hi-IN', rate: 0.95 });
+    Speech.speak(clean, { language: lang === 'english' ? 'en-US' : 'ur-PK', rate: 0.95 });
   } catch {
     // Ignore speech playback failures in headless environments.
   }

@@ -1,3 +1,5 @@
+import { DEFAULT_ROUTER_URL, normalizeRouterUrl, useSettings } from '../store';
+
 export type BouniIntent = 'DO' | 'GUIDE' | 'PROTECT' | 'UNKNOWN';
 export type BouniRoute = '/do' | '/guide' | '/protect' | '/companion';
 
@@ -10,6 +12,13 @@ export interface IntentRouterResponse {
   source: 'api' | 'fallback';
 }
 
+export interface RouterHealthResult {
+  ok: boolean;
+  url: string;
+  latencyMs: number;
+  error?: string;
+}
+
 export const INTENT_ROUTES: Record<BouniIntent, BouniRoute> = {
   DO: '/do',
   GUIDE: '/guide',
@@ -20,10 +29,9 @@ export const INTENT_ROUTES: Record<BouniIntent, BouniRoute> = {
 const VALID_ROUTES = new Set<BouniRoute>(['/do', '/guide', '/protect', '/companion']);
 const VALID_INTENTS = new Set<BouniIntent>(['DO', 'GUIDE', 'PROTECT', 'UNKNOWN']);
 
-function getRouterBaseUrl(): string {
-  const env = typeof process !== 'undefined' ? process.env : undefined;
-  const configured = env?.VITE_INTENT_ROUTER_URL || env?.EXPO_PUBLIC_INTENT_ROUTER_URL || 'http://localhost:8000';
-  return configured.replace(/\/+$/, '');
+export function getRouterBaseUrl(): string {
+  const configured = useSettings.getState().routerUrl || DEFAULT_ROUTER_URL;
+  return normalizeRouterUrl(configured);
 }
 
 /** Lightweight offline heuristic used if the local Python router service is unreachable. */
@@ -32,6 +40,7 @@ export function fallbackRouteIntent(text: string): IntentRouterResponse {
   const lower = cleaned.toLowerCase();
 
   let intent: BouniIntent = 'UNKNOWN';
+
   if (
     /\b(otp|fraud|scam|phishing|virus|hack|dhoka|pin)\b/.test(lower) ||
     lower.includes('link safe') ||
@@ -48,7 +57,9 @@ export function fallbackRouteIntent(text: string): IntentRouterResponse {
   ) {
     intent = 'GUIDE';
   } else if (
-    /\b(open|kholo|khol|play|search|call|send|bhejo|laga|alarm|whatsapp|youtube|netflix|gmail|chrome|maps|wifi|wi-fi|bluetooth|flashlight)\b/.test(lower) ||
+    /\b(open|kholo|khol|play|search|call|send|bhejo|laga|alarm|whatsapp|youtube|netflix|gmail|chrome|maps|wifi|wi-fi|bluetooth|flashlight)\b/.test(
+      lower
+    ) ||
     lower.includes('کھولو') ||
     lower.includes('بھیجو') ||
     lower.includes('چلاؤ') ||
@@ -72,6 +83,47 @@ export function fallbackRouteIntent(text: string): IntentRouterResponse {
     route: INTENT_ROUTES[intent],
     source: 'fallback',
   };
+}
+
+/** Verify connectivity to serve.py over localhost or LAN without modifying backend routes. */
+export async function checkRouterHealth(
+  overrideUrl?: string,
+  timeoutMs = 2200
+): Promise<RouterHealthResult> {
+  const url = overrideUrl ? normalizeRouterUrl(overrideUrl) : getRouterBaseUrl();
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(`${url}/route`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'assalam o alaikum' }),
+      signal: controller.signal,
+    });
+    const latencyMs = Date.now() - startedAt;
+
+    if (!response.ok) {
+      return { ok: false, url, latencyMs, error: `HTTP ${response.status}` };
+    }
+
+    const data = (await response.json()) as Partial<IntentRouterResponse>;
+    if (!data.intent || !VALID_INTENTS.has(data.intent)) {
+      return { ok: false, url, latencyMs, error: 'Invalid router response' };
+    }
+
+    return { ok: true, url, latencyMs };
+  } catch (err) {
+    const latencyMs = Date.now() - startedAt;
+    const message =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'Timed out — check Wi-Fi & firewall'
+        : 'Unreachable — check IP and serve.py';
+    return { ok: false, url, latencyMs, error: message };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

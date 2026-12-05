@@ -7,7 +7,7 @@ import { colors } from '../src/theme';
 
 export default function RootLayout() {
   return (
-    <SafeAreaView style={styles.root} edges={['top']}>
+    <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
       <StatusBar style="light" />
       <Stack
         screenOptions={{
